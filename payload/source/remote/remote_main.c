@@ -892,7 +892,10 @@ int main(int argc, char **argv) {
                     if (should_wake) {
                         log_power_debug("[*] Touch / Cap button wake event: type=%d, code=%d, val=%d\n",
                                         ev.type, ev.code, ev.value);
-                        if (!(ev.type == EV_KEY && (ev.code == 102 || ev.code == 364))) gestures_touch_woke();
+                        /* a finger already down when the screen went off brings no new down:
+                         * it is not the touch that wakes the screen (gestures_touch_down()) */
+                        if (!(ev.type == EV_KEY && (ev.code == 102 || ev.code == 364)) && !g_touch_is_down)
+                            gestures_touch_woke();
                         reset_idle_timer();
                     }
                     /* A lift with the screen off still ends the touch: a swipe's key it held goes
