@@ -54,7 +54,7 @@ static void test_issue96(void) {
 
 static void test_triggers_with_screen_buttons(void) {
     printf("Start/stop keys of an activity that also has on-screen buttons\n");
-    cJSON *a = acts("{\"10\":{\"screen_buttons\":[{\"label\":\"Netflix\"}],"
+    cJSON *a = acts("{\"-1\":{\"Red\":{\"action\":\"activity_start\",\"activityId\":\"11\"}},\"10\":{\"screen_buttons\":[{\"label\":\"Netflix\"}],"
                     "\"Menu\":{\"type\":\"command\",\"action\":\"device_cmd\",\"deviceId\":\"2\",\"command\":\"Home\"},"
                     "\"Red\":{\"type\":\"command\",\"action\":\"activity_start\",\"activityId\":\"11\"}},"
                     "\"11\":{\"screen_buttons\":[{\"label\":\"Guide\"}]}}");
@@ -145,6 +145,13 @@ static void test_help_keys(void) {
     cJSON_Delete(a);
 }
 
+static int count_trigger(int n, const char *label, uint8_t atype) {
+    int c = 0;
+    for (int i = 0; i < n; i++)
+        if (g_out[i].ctype == 0x00 && g_out[i].atype == atype && strcmp(g_out[i].label, label) == 0) c++;
+    return c;
+}
+
 static int has_trigger(int n, const char *label, uint8_t atype) {
     for (int i = 0; i < n; i++)
         if (g_out[i].ctype == 0x00 && g_out[i].atype == atype && strcmp(g_out[i].label, label) == 0) return 1;
@@ -154,8 +161,11 @@ static int has_trigger(int n, const char *label, uint8_t atype) {
 static void test_key_bound_otherwise(void) {
     printf("A key one activity binds to an activity start and another to a command (#355 review)\n");
     /* Activity 1: SwipeLeft, Number1 and Red start activity 2; activity 3 binds the three to
-     * commands. The remote matches its start keys by name in every activity: these stay on the Hub. */
-    cJSON *a = acts("{\"1\":{\"SwipeLeft\":{\"action\":\"activity_start\",\"activityId\":\"2\"},"
+     * commands. The remote matches its start keys by name in every activity: these stay on the Hub.
+     * Green and Blue are bound the same way in "-1" too, so every activity resolves them alike. */
+    cJSON *a = acts("{\"-1\":{\"Green\":{\"action\":\"activity_start\",\"activityId\":\"2\"},"
+                    "\"Blue\":{\"action\":\"activity_stop\"}},"
+                    "\"1\":{\"SwipeLeft\":{\"action\":\"activity_start\",\"activityId\":\"2\"},"
                     "\"Number1\":{\"action\":\"activity_start\",\"activityId\":\"2\"},"
                     "\"Red\":{\"action\":\"activity_start\",\"activityId\":\"2\"},"
                     "\"Green\":{\"action\":\"activity_start\",\"activityId\":\"2\"},"
@@ -174,6 +184,44 @@ static void test_key_bound_otherwise(void) {
     cJSON_Delete(a);
 }
 
+static void test_key_unbound_elsewhere(void) {
+    printf("A key one activity binds to an activity start and another leaves unbound (#355 second review)\n");
+    /* Activity 1 binds SwipeLeft and Number1 to "start activity 2"; activity 3 binds other keys.
+     * In activity 3 the Hub reads the fallback activity, which does not exist here: nothing. */
+    cJSON *a = acts("{\"1\":{\"SwipeLeft\":{\"action\":\"activity_start\",\"activityId\":\"2\"},"
+                    "\"Number1\":{\"action\":\"activity_start\",\"activityId\":\"2\"}},"
+                    "\"3\":{\"Red\":{\"action\":\"device_cmd\",\"deviceId\":\"4\",\"command\":\"Red\"}}}");
+    int n = rf_build_button_list(a, g_out, RF_BUTTON_LIST_MAX, 1);
+    CHECK(!has_trigger(n, "SwipeLeft", 0x02), "no fallback activity: a gesture key bound in one activity only is not sent");
+    CHECK(!has_trigger(n, "Number1", 0x02), "nor a pad key");
+    cJSON_Delete(a);
+
+    /* The same with a "-1" entry that does not bind them: the Hub sends nothing in activity 3 */
+    a = acts("{\"-1\":{\"Blue\":{\"action\":\"activity_start\",\"activityId\":\"1\"}},"
+             "\"1\":{\"SwipeLeft\":{\"action\":\"activity_start\",\"activityId\":\"2\"}},"
+             "\"3\":{\"Red\":{\"action\":\"device_cmd\",\"deviceId\":\"4\",\"command\":\"Red\"}}}");
+    n = rf_build_button_list(a, g_out, RF_BUTTON_LIST_MAX, 1);
+    CHECK(!has_trigger(n, "SwipeLeft", 0x02), "\"-1\" leaves the key unbound: not sent");
+    CHECK(count_trigger(n, "Blue", 0x02) == 1, "a key \"-1\" binds and no activity binds otherwise is sent, once");
+    cJSON_Delete(a);
+
+    /* "-1" binds it the same way, an activity repeats it, another leaves it: sent once */
+    a = acts("{\"-1\":{\"SwipeLeft\":{\"action\":\"activity_start\",\"activityId\":\"2\"}},"
+             "\"1\":{\"SwipeLeft\":{\"action\":\"activity_start\",\"activityId\":\"2\"}},"
+             "\"3\":{\"Red\":{\"action\":\"device_cmd\",\"deviceId\":\"4\",\"command\":\"Red\"}}}");
+    n = rf_build_button_list(a, g_out, RF_BUTTON_LIST_MAX, 1);
+    CHECK(count_trigger(n, "SwipeLeft", 0x02) == 1, "bound the same way in \"-1\" and activity 1, unbound in 3: sent once");
+    cJSON_Delete(a);
+
+    /* "default" stands in for "-1" */
+    a = acts("{\"default\":{\"Green\":{\"action\":\"activity_stop\"}},"
+             "\"1\":{\"Red\":{\"action\":\"device_cmd\",\"deviceId\":\"4\",\"command\":\"Red\"}},"
+             "\"3\":{\"Red\":{\"action\":\"device_cmd\",\"deviceId\":\"4\",\"command\":\"Red\"}}}");
+    n = rf_build_button_list(a, g_out, RF_BUTTON_LIST_MAX, 1);
+    CHECK(has_trigger(n, "Green", 0x03), "a stop key of \"default\" is sent");
+    cJSON_Delete(a);
+}
+
 int main(void) {
     test_help_keys();
     test_issue96();
@@ -183,6 +231,7 @@ int main(void) {
     test_keymap_spellings();
     test_empty();
     test_key_bound_otherwise();
+    test_key_unbound_elsewhere();
     if (failures) {
         printf("test_rf_button_list: %d FAILED\n", failures);
         return 1;

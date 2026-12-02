@@ -62,6 +62,40 @@ static int bound_otherwise(const cJSON *acts_map, const char *name, uint8_t atyp
     return 0;
 }
 
+/* The activity whose map the Hub reads for a key the current activity does not map (rf_keymap.c
+ * fallback_activity_obj()): "-1", then "default", then the only activity when there is exactly one
+ * (an empty entry binds nothing). NULL with several activities and neither: the Hub sends nothing. */
+static const cJSON *fallback_activity(const cJSON *acts_map) {
+    const cJSON *o = cJSON_GetObjectItemCaseSensitive(acts_map, "-1");
+    if (!o) o = cJSON_GetObjectItemCaseSensitive(acts_map, "default");
+    if (o) return cJSON_IsObject(o) ? o : NULL;
+    const cJSON *only = NULL;
+    int n = 0;
+    const cJSON *c = NULL;
+    cJSON_ArrayForEach(c, acts_map) {
+        if (!cJSON_IsObject(c) || !c->child) continue;
+        only = c;
+        n++;
+    }
+    return n == 1 ? only : NULL;
+}
+
+/* The remote takes a start or stop key in every activity, the Hub only where the key resolves
+ * to it: in the activity that binds it, and through the fallback activity in one that does not.
+ * So the key is sent only when the fallback activity binds it that way (the exact name, as the
+ * Hub looks it up) and no activity binds it otherwise. The Off key is the Hub's own in every
+ * activity (rf_keymap.c is_off), and stays sent as before. */
+static int same_everywhere(const cJSON *acts_map, const cJSON *fallback, const char *name, uint8_t atype,
+                           const char *target) {
+    if (bound_otherwise(acts_map, name, atype, target)) return 0;
+    if (strcasecmp(name, "PwrOff") == 0 || strcasecmp(name, "PowerOffActivity") == 0) return 1;
+    if (!fallback) return 0;
+    const cJSON *b = cJSON_GetObjectItemCaseSensitive(fallback, name);
+    if (!cJSON_IsObject(b)) return 0;
+    const char *t = "";
+    return key_binding(b, fallback->string ? fallback->string : "-1", &t) == atype && strcmp(t, target) == 0;
+}
+
 int rf_build_button_list(const cJSON *acts_map, rf_button_entry_t *out, int max, int help_keys) {
     if (!out || max <= 0) return 0;
     rf_button_entry_t trig[RF_BUTTON_TRIGGERS_MAX + 1];
@@ -69,6 +103,7 @@ int rf_build_button_list(const cJSON *acts_map, rf_button_entry_t *out, int max,
     int has_pwroff = 0;
     const int maps = acts_map && cJSON_IsObject(acts_map);
     const cJSON *act = NULL;
+    const cJSON *fallback = maps ? fallback_activity(acts_map) : NULL;
 
     /* Hard keys that start or stop an activity, from every activity, collected first so the
      * on-screen buttons cannot push them out */
@@ -87,7 +122,12 @@ int rf_build_button_list(const cJSON *acts_map, rf_button_entry_t *out, int max,
                 const char *target = "";
                 uint8_t at = key_binding(b, ctx, &target);
                 if (at == 0x02 || at == 0x03) {
-                    if (!bound_otherwise(acts_map, name, at, target)) put(&trig[nt++], target, name, 0x00, at, pos);
+                    /* once: from the fallback activity, or (Off) from the first that binds it */
+                    int off = strcasecmp(name, "PwrOff") == 0 || strcasecmp(name, "PowerOffActivity") == 0;
+                    int dup = 0;
+                    for (int i = 0; i < nt; i++) if (trig[i].atype == at && strcasecmp(trig[i].label, name) == 0) dup = 1;
+                    if ((off || act == fallback) && !dup && same_everywhere(acts_map, fallback, name, at, target))
+                        put(&trig[nt++], target, name, 0x00, at, pos);
                 } else if (at == 0x04 && help_keys) {
                     put(&trig[nt++], ctx, name, 0x00, 0x04, pos);
                 }
